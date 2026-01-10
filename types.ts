@@ -14,7 +14,11 @@ export interface ChatMessage {
   content: string;
 }
 
+// Legacy type for backwards compatibility - will be phased out
 export type RobotMood = 'happy' | 'neutral' | 'focused' | 'alert' | 'processing';
+
+// Re-export modern emotion system types
+export type { RobotMood as ModernRobotMood, FaceParams, PersonalityProfile, EmotionTrigger } from './types/emotion';
 
 export interface ServiceTask {
   id: string;

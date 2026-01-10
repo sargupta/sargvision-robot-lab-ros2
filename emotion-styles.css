@@ -1,0 +1,87 @@
+/* Emotion Engine CSS Animations and Styles */
+/* Add this to index.html <style> tag or create separate CSS file */
+
+/* Emotion Animations - Inspired by EMO AI Robot */
+@keyframes bounce {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-5px); }
+}
+
+@keyframes shake {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-3deg); }
+  75% { transform: rotate(3deg); }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.6; transform: scale(1.1); }
+}
+
+@keyframes sway {
+  0%, 100% { transform: skewX(0deg); }
+  50% { transform: skewX(5deg); }
+}
+
+.animate-bounce { animation: bounce 0.6s ease-in-out infinite; }
+.animate-shake { animation: shake 0.4s ease-in-out infinite; }
+.animate-pulse { animation: pulse 0.8s ease-in-out infinite; }
+.animate-sway { animation: sway 1.2s ease-in-out infinite; }
+
+/* Mood Badge Styles */
+.mood-badge {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 0.75rem;
+  transition: all 0.3s ease;
+}
+
+.mood-happy { 
+  background: rgb(52, 211, 153); 
+  color: rgb(6, 78, 59); 
+}
+
+.mood-focused { 
+  background: rgb(251, 191, 36); 
+  color: rgb(120, 53, 15); 
+}
+
+.mood-alert { 
+  background: rgb(251, 113, 133); 
+  color: rgb(136, 19, 55); 
+}
+
+.mood-confused { 
+  background: rgb(196, 181, 253); 
+  color: rgb(76, 29, 149); 
+}
+
+.mood-frustrated { 
+  background: rgb(251, 146, 60); 
+  color: rgb(124, 45, 18); 
+}
+
+.mood-bored { 
+  background: rgb(156, 163, 175); 
+  color: rgb(31, 41, 55); 
+}
+
+.mood-neutral { 
+  background: rgb(229, 231, 235); 
+  color: rgb(55, 65, 81); 
+}
+
+/* Intensity Bar */
+.intensity-bar {
+  width: 100%;
+  height: 6px;
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.intensity-fill {
+  height: 100%;
+  transition: width 0.3s ease;
+}
