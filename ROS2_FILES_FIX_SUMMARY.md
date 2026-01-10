@@ -129,25 +129,21 @@ ros2 launch waiter_robot spawn_robot.launch.py
 
 ---
 
-## Integration with Web App
+## Integration with Web App (Digital Twin Implemented)
 
-The web app in `App.tsx` generates dynamic URDF using `getVirtualFilesystem()` from `constants.tsx`. 
+The **ROS Bridge** has been successfully implemented, linking the React "Brain" to the Gazebo "Body".
 
-**Current Setup**:
-- Web app shows **simulated** 3D robot using CSS3D
-- ROS 2 files allow **real** Gazebo simulation
-- Both use same parameters (base dimensions, tray count, etc.)
+**Current Setup (Phase 4.5 Completed)**:
+- **Architecture**: React (Brain) ↔ WebSocket (`ws://0.0.0.0:9090`) ↔ ROS 2 (Body)
+- **Control**: React publishes `/cmd_vel` to drive differential drive plugin in Gazebo
+- **Feedback**: React subscribes to `/odom` to update visual position on screen
+- **Synchronization**: `waiter.xacro` parameters match `constants.tsx` config
 
-**Syncing Parameters**:
-The `generateXacro()` function in `constants.tsx` (line 11-64) generates URDF from the React state. The fixed `waiter.xacro` uses Xacro arguments to allow runtime parameterization:
-
+**Launch Command**:
 ```bash
-ros2 launch waiter_robot spawn_robot.launch.py \
-  base_w:=0.50 \
-  base_l:=0.70 \
-  torso_h:=1.20 \
-  tray_count:=4
+ros2 launch waiter_robot spawn_robot.launch.py
 ```
+(This now includes the `rosbridge_websocket` node automatically)
 
 ---
 
