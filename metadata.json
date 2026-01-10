@@ -1,5 +1,7 @@
 {
   "name": "ROS2 Gazebo Spawner",
   "description": "A comprehensive interactive guide and AI-powered assistant for spawning robot models in Gazebo simulations using ROS 2.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [
+    "microphone"
+  ]
 }

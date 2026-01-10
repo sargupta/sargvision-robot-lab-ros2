@@ -14,17 +14,37 @@ export interface ChatMessage {
   content: string;
 }
 
+export type RobotMood = 'happy' | 'neutral' | 'focused' | 'alert' | 'processing';
+
+export interface ServiceTask {
+  id: string;
+  label: string;
+  status: 'pending' | 'active' | 'completed';
+}
+
+export interface VirtualFile {
+  name: string;
+  content: string;
+  language: 'xml' | 'python' | 'bash';
+}
+
+export type VoiceState = 'idle' | 'listening' | 'speaking' | 'thinking';
+
 export interface RobotConfig {
-  chassisWidth: number;
-  chassisLength: number;
-  chassisHeight: number;
-  wheelRadius: number;
-  wheelWidth: number;
-  mastHeight: number;
-  mastWidth: number;
-  lidarRotation: boolean;
-  payloadModules: number;
+  baseWidth: number;
+  baseLength: number;
+  baseHeight: number;
+  torsoHeight: number;
+  trayCount: number;
+  trayRadius: number;
+  headRotation: boolean;
+  musicPlaying: boolean;
+  autoNavigate: boolean;
   primaryColor: string;
-  secondaryColor: string;
   accentColor: string;
+  wheelRadius: number;
+  tasks: ServiceTask[];
+  activeTaskId: string | null;
+  voiceState?: VoiceState;
+  mood?: RobotMood;
 }

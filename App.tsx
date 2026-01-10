@@ -1,17 +1,103 @@
 
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { TUTORIAL_STEPS, generateXacro } from './constants';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { TUTORIAL_STEPS, getVirtualFilesystem } from './constants';
 import { CodeBlock } from './components/CodeBlock';
 import { AIAssistant } from './components/AIAssistant';
-import { RobotConfig } from './types';
+import { LiveVoiceAssistant } from './components/LiveVoiceAssistant';
+import { RobotConfig, ServiceTask, VirtualFile, VoiceState, RobotMood } from './types';
 
-const SimulationPreview: React.FC<{ config: RobotConfig }> = ({ config }) => {
+const LOCATIONS: Record<string, { x: number, y: number }> = {
+  'Table 10': { x: 350, y: 350 },
+  'VIP Lounge': { x: -350, y: 150 },
+  'Chef Station': { x: 0, y: -450 },
+  'Kitchen': { x: -250, y: -300 },
+  'Bar': { x: 250, y: -100 }
+};
+
+interface DynamicObstacle {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+}
+
+const SimulationPreview: React.FC<{ 
+  config: RobotConfig; 
+  files: VirtualFile[];
+  onTasksUpdate: (tasks: ServiceTask[]) => void;
+  onActiveTaskUpdate: (id: string | null) => void;
+  onConfigUpdate: (key: keyof RobotConfig, val: any) => void;
+  onVoiceStateChange: (state: VoiceState) => void;
+}> = ({ config, files, onTasksUpdate, onActiveTaskUpdate, onConfigUpdate, onVoiceStateChange }) => {
   const [pos, setPos] = useState({ x: 0, y: 0, heading: 0 });
-  const [isLidarActive, setIsLidarActive] = useState(true);
-  const [isDropped, setIsDropped] = useState(false);
   const [keys, setKeys] = useState<Set<string>>(new Set());
+  const [isColliding, setIsColliding] = useState(false);
+  const prevColliding = useRef(false);
+  const [isRerouting, setIsRerouting] = useState(false);
+  const [repulsionVectors, setRepulsionVectors] = useState<{x: number, y: number, length: number}[]>([]);
+  const [eyeFocus, setEyeFocus] = useState({ x: 0, y: 0 });
+  const [wheelAngle, setWheelAngle] = useState(0);
+  const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
+  const [previewTab, setPreviewTab] = useState<'sim' | 'source'>('sim');
+  const [isBlinking, setIsBlinking] = useState(false);
+  const [battery, setBattery] = useState(98);
+  const [obstacles, setObstacles] = useState([
+    { x: 350, y: 350, w: 120, h: 120, label: 'Table 10', id: 't1' },
+    { x: -350, y: 150, w: 120, h: 120, label: 'VIP Lounge', id: 't2' },
+    { x: 0, y: -450, w: 220, h: 100, label: 'Chef Station', id: 't3' },
+  ]);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
 
-  // Teleop Logic
+  const [dynamicObstacles, setDynamicObstacles] = useState<DynamicObstacle[]>([
+    { id: 1, x: 200, y: 0, vx: 0.5, vy: 1.2 },
+    { id: 2, x: -100, y: -200, vx: -1.0, vy: 0.2 },
+  ]);
+
+  const activeTask = config.tasks.find(t => t.id === config.activeTaskId);
+  const currentTarget = activeTask ? (LOCATIONS[activeTask.label] || { x: 200, y: 200 }) : null;
+
+  // ENHANCED Impact Sound Synthesizer (Thud + Metallic Clink)
+  const playImpact = () => {
+    try {
+      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      
+      // 1. Bass Thud
+      const thudOsc = audioCtx.createOscillator();
+      const thudGain = audioCtx.createGain();
+      thudOsc.type = 'sine';
+      thudOsc.frequency.setValueAtTime(120, audioCtx.currentTime);
+      thudOsc.frequency.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+      thudGain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+      thudGain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+      thudOsc.connect(thudGain);
+      thudGain.connect(audioCtx.destination);
+      thudOsc.start();
+      thudOsc.stop(audioCtx.currentTime + 0.2);
+
+      // 2. High Metallic Clink
+      const clinkOsc = audioCtx.createOscillator();
+      const clinkGain = audioCtx.createGain();
+      clinkOsc.type = 'triangle';
+      clinkOsc.frequency.setValueAtTime(800, audioCtx.currentTime);
+      clinkOsc.frequency.exponentialRampToValueAtTime(400, audioCtx.currentTime + 0.05);
+      clinkGain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+      clinkGain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.05);
+      clinkOsc.connect(clinkGain);
+      clinkGain.connect(audioCtx.destination);
+      clinkOsc.start();
+      clinkOsc.stop(audioCtx.currentTime + 0.05);
+      
+    } catch (e) { console.debug('Audio blocked'); }
+  };
+
+  useEffect(() => {
+    if (isColliding && !prevColliding.current) {
+      playImpact();
+    }
+    prevColliding.current = isColliding;
+  }, [isColliding]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => setKeys(prev => new Set(prev).add(e.key.toLowerCase()));
     const handleKeyUp = (e: KeyboardEvent) => setKeys(prev => {
@@ -19,181 +105,341 @@ const SimulationPreview: React.FC<{ config: RobotConfig }> = ({ config }) => {
       next.delete(e.key.toLowerCase());
       return next;
     });
+    const handleGlobalMouseMove = (e: MouseEvent) => {
+      setMousePos({ x: e.clientX, y: e.clientY });
+      if (draggingId) {
+        const simRect = document.getElementById('sim-viewport')?.getBoundingClientRect();
+        if (simRect) {
+            setObstacles(prev => prev.map(o => o.id === draggingId ? {
+                ...o,
+                x: (e.clientX - simRect.left - simRect.width / 2),
+                y: -(e.clientY - simRect.top - simRect.height / 2)
+            } : o));
+        }
+      }
+    };
+    const handleGlobalMouseUp = () => setDraggingId(null);
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('mousemove', handleGlobalMouseMove);
+    window.addEventListener('mouseup', handleGlobalMouseUp);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('mousemove', handleGlobalMouseMove);
+      window.removeEventListener('mouseup', handleGlobalMouseUp);
     };
-  }, []);
+  }, [draggingId]);
 
   useEffect(() => {
     const timer = setInterval(() => {
+      setBattery(b => Math.max(0, b - (config.activeTaskId ? 0.01 : 0.002)));
+      setDynamicObstacles(prev => prev.map(obs => {
+        let nx = obs.x + obs.vx * 2;
+        let ny = obs.y + obs.vy * 2;
+        let nvx = obs.vx;
+        let nvy = obs.vy;
+        if (Math.abs(nx) > 600) nvx *= -1;
+        if (Math.abs(ny) > 600) nvy *= -1;
+        return { ...obs, x: nx, y: ny, vx: nvx, vy: nvy };
+      }));
+
       setPos(prev => {
         let { x, y, heading } = prev;
-        const speed = 2;
-        const turnSpeed = 3;
+        const speed = 2.8;
+        const turnSpeed = 4.5;
+        let dx = 0;
+        let dy = 0;
+        const currentRepulsions: {x: number, y: number, length: number}[] = [];
+        
+        if (config.autoNavigate && activeTask) {
+          const target = LOCATIONS[activeTask.label] || { x: 200, y: 200 };
+          let reroutingActive = false;
+          const avoidanceForce = { x: 0, y: 0 };
+          const detectionRadius = 180;
 
-        if (keys.has('w')) {
-          x += Math.cos((heading * Math.PI) / 180) * speed;
-          y += Math.sin((heading * Math.PI) / 180) * speed;
-        }
-        if (keys.has('s')) {
-          x -= Math.cos((heading * Math.PI) / 180) * speed;
-          y -= Math.sin((heading * Math.PI) / 180) * speed;
-        }
-        if (keys.has('a')) heading -= turnSpeed;
-        if (keys.has('d')) heading += turnSpeed;
+          obstacles.forEach(obs => {
+            const odx = x - obs.x;
+            const ody = y - obs.y;
+            const dist = Math.sqrt(odx * odx + ody * ody);
+            if (dist < detectionRadius) {
+              const weight = (detectionRadius - dist) / detectionRadius;
+              avoidanceForce.x += odx * weight * 3;
+              avoidanceForce.y += ody * weight * 3;
+              reroutingActive = true;
+              currentRepulsions.push({ x: odx, y: ody, length: dist });
+            }
+          });
 
-        return { x, y, heading };
+          dynamicObstacles.forEach(obs => {
+            const odx = x - obs.x;
+            const ody = y - obs.y;
+            const dist = Math.sqrt(odx * odx + ody * ody);
+            if (dist < detectionRadius) {
+              const weight = (detectionRadius - dist) / detectionRadius;
+              avoidanceForce.x += odx * weight * 6;
+              avoidanceForce.y += ody * weight * 6;
+              reroutingActive = true;
+              currentRepulsions.push({ x: odx, y: ody, length: dist });
+            }
+          });
+
+          setRepulsionVectors(currentRepulsions);
+          setIsRerouting(reroutingActive);
+          const tdx = target.x + avoidanceForce.x - x;
+          const tdy = target.y + avoidanceForce.y - y;
+          const distToRealTarget = Math.sqrt((target.x - x)**2 + (target.y - y)**2);
+
+          if (distToRealTarget < 15) {
+            onConfigUpdate('mood', 'happy');
+            const updatedTasks = config.tasks.map(t => t.id === config.activeTaskId ? { ...t, status: 'completed' as const } : t);
+            onTasksUpdate(updatedTasks);
+            setTimeout(() => {
+              onActiveTaskUpdate(null);
+              onTasksUpdate(updatedTasks.filter(t => t.id !== config.activeTaskId));
+              onConfigUpdate('mood', 'neutral');
+            }, 1500);
+            return prev;
+          }
+
+          const targetHeading = Math.atan2(tdy, tdx) * (180 / Math.PI);
+          let angleDiff = targetHeading - heading;
+          while (angleDiff < -180) angleDiff += 360;
+          while (angleDiff > 180) angleDiff -= 360;
+
+          if (Math.abs(angleDiff) > 8) {
+            heading += Math.sign(angleDiff) * Math.min(Math.abs(angleDiff), turnSpeed);
+          } else {
+            dx = Math.cos((heading * Math.PI) / 180) * speed;
+            dy = Math.sin((heading * Math.PI) / 180) * speed;
+            setWheelAngle(a => a + 18);
+          }
+        } else {
+          setRepulsionVectors([]);
+          if (keys.has('w')) {
+            dx = Math.cos((heading * Math.PI) / 180) * speed;
+            dy = Math.sin((heading * Math.PI) / 180) * speed;
+            setWheelAngle(a => a + 18);
+          }
+          if (keys.has('s')) {
+            dx = -Math.cos((heading * Math.PI) / 180) * speed;
+            dy = -Math.sin((heading * Math.PI) / 180) * speed;
+            setWheelAngle(a => a - 18);
+          }
+          if (keys.has('a')) heading -= turnSpeed;
+          if (keys.has('d')) heading += turnSpeed;
+        }
+
+        const nextX = x + dx;
+        const nextY = y + dy;
+        const collision = obstacles.some(obs => (
+          nextX > obs.x - obs.w/2 - 40 && nextX < obs.x + obs.w/2 + 40 &&
+          nextY > obs.y - obs.h/2 - 40 && nextY < obs.y + obs.h/2 + 40
+        )) || dynamicObstacles.some(obs => {
+            const odx = nextX - obs.x;
+            const ody = nextY - obs.y;
+            return Math.sqrt(odx * odx + ody * ody) < 70;
+        });
+        
+        setIsColliding(collision);
+        if (collision) onConfigUpdate('mood', 'alert');
+        else if (isRerouting) onConfigUpdate('mood', 'focused');
+        else if (config.voiceState === 'listening') onConfigUpdate('mood', 'processing');
+
+        if (collision && !keys.has('s') && !config.autoNavigate) return prev;
+        return { x: nextX, y: nextY, heading };
       });
     }, 16);
     return () => clearInterval(timer);
-  }, [keys]);
+  }, [keys, config.autoNavigate, config.activeTaskId, config.tasks, dynamicObstacles, obstacles, isRerouting]);
+
+  const renderEye = (mood: RobotMood = 'neutral') => {
+    switch(mood) {
+      case 'happy': 
+        return <svg viewBox="0 0 100 100" className="w-full h-full fill-none stroke-[12] stroke-linecap-round" style={{ stroke: config.accentColor }}><path d="M20,60 Q50,20 80,60" /><path d="M20,60 Q50,100 80,60" className="opacity-30"/></svg>;
+      case 'alert':
+        return <div className="text-rose-500 font-black text-6xl animate-pulse">!</div>;
+      case 'processing':
+        return <div className="w-12 h-12 rounded-full border-[6px] border-t-transparent animate-spin" style={{ borderColor: config.accentColor }}></div>;
+      case 'focused':
+        return <div className="w-16 h-3 bg-stone-900 rounded-full border-2 border-white/20 relative overflow-hidden"><div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-full" style={{ backgroundColor: config.accentColor }}></div></div>;
+      default:
+        return (
+          <div className="w-10 h-10 rounded-full bg-stone-900 border-2 border-white/5 overflow-hidden">
+            <div className="w-6 h-6 rounded-full shadow-[0_0_20px_white] transition-transform duration-200" style={{ backgroundColor: config.accentColor, transform: `translate(${eyeFocus.x}px, ${eyeFocus.y}px)` }}></div>
+          </div>
+        );
+    }
+  };
 
   return (
-    <div className="relative w-full h-[650px] bg-[#020617] rounded-[3rem] overflow-hidden border border-slate-800 flex items-center justify-center perspective-[2000px] shadow-2xl group">
-      {/* Background Ambience */}
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-indigo-500/5 via-transparent to-transparent"></div>
+    <div className="relative w-full h-[850px] bg-[#080706] rounded-[4rem] overflow-hidden border-8 border-stone-900 flex flex-col shadow-3xl">
+      {/* FULL-VIEWPORT RED STROBE ON COLLISION */}
+      {isColliding && (
+        <div className="absolute inset-0 z-[100] pointer-events-none bg-rose-500/10 mix-blend-overlay animate-pulse border-[32px] border-rose-600/40 blur-xl" />
+      )}
 
-      {/* Infinite Grid Floor */}
-      <div className="absolute inset-0 transition-transform duration-75 ease-linear" 
-           style={{ 
-             backgroundImage: 'linear-gradient(#4f46e5 1px, transparent 1px), linear-gradient(90deg, #4f46e5 1px, transparent 1px)',
-             backgroundSize: '60px 60px',
-             transform: `rotateX(75deg) translateY(${200 + pos.y}px) translateX(${pos.x}px) translateZ(-150px)`,
-             transformOrigin: 'center center',
-             opacity: 0.15
-           }}>
+      <div className="flex items-center justify-between bg-stone-900/50 p-2 border-b border-white/5">
+        <div className="flex gap-2">
+          <button onClick={() => setPreviewTab('sim')} className={`px-8 py-3 rounded-full text-[11px] font-black uppercase tracking-widest transition-all ${previewTab === 'sim' ? 'bg-amber-600 text-white' : 'text-stone-500 hover:text-white'}`}>Simulation</button>
+          <button onClick={() => setPreviewTab('source')} className={`px-8 py-3 rounded-full text-[11px] font-black uppercase tracking-widest transition-all ${previewTab === 'source' ? 'bg-stone-800 text-white' : 'text-stone-500 hover:text-white'}`}>Source Registry</button>
+        </div>
+        <div className="pr-4">
+          <LiveVoiceAssistant 
+            onStateChange={onVoiceStateChange} 
+            onAddTask={(label) => onTasksUpdate([...config.tasks, { id: Math.random().toString(), label, status: 'pending' }])}
+            onClearTasks={() => { onTasksUpdate([]); onActiveTaskUpdate(null); }}
+            onStartNav={() => { if (config.tasks.length > 0) onActiveTaskUpdate(config.tasks[0].id); }}
+            onAbortNav={() => onActiveTaskUpdate(null)}
+            onColorChange={(color) => onConfigUpdate('accentColor', color)}
+          />
+        </div>
       </div>
 
-      {/* ASSEMBLY STAGE / ROBOT */}
-      <div className="relative preserve-3d transition-all duration-500" 
-           style={{ 
-             transform: `rotateX(-15deg) rotateY(${45}deg) translateY(${isDropped ? 0 : -300}px)`,
-             transition: isDropped ? 'transform 0.8s cubic-bezier(0.47, 0, 0.74, 0.71)' : 'none'
-           }}>
-        
-        {/* ROTATION WRAPPER FOR TELEOP */}
-        <div className="preserve-3d" style={{ transform: `rotateY(${pos.heading}deg)` }}>
-          
-          {/* CHASSIS MODULE */}
-          <div className="relative preserve-3d" style={{ 
-            width: `${config.chassisLength * 200}px`, 
-            height: `${config.chassisHeight * 200}px`,
-          }}>
-            {/* Main Chassis Box */}
-            <div className="absolute inset-0 preserve-3d">
-              <div className="absolute inset-0 border border-white/20 shadow-[inset_0_0_20px_rgba(255,255,255,0.1)]" style={{ backgroundColor: config.primaryColor, transform: `translateZ(${config.chassisWidth * 100}px)` }}></div>
-              <div className="absolute inset-0 border border-white/20" style={{ backgroundColor: config.primaryColor, transform: `translateZ(${-config.chassisWidth * 100}px) rotateY(180deg)` }}></div>
-              <div className="absolute inset-0 border border-white/20" style={{ 
-                backgroundColor: config.primaryColor, 
-                width: `${config.chassisWidth * 200}px`,
-                left: '50%',
-                transform: `translateX(-50%) rotateY(90deg) translateZ(${config.chassisLength * 100}px)` 
-              }}></div>
-              <div className="absolute inset-0 border border-white/20" style={{ 
-                backgroundColor: config.primaryColor, 
-                width: `${config.chassisWidth * 200}px`,
-                left: '50%',
-                transform: `translateX(-50%) rotateY(-90deg) translateZ(${config.chassisLength * 100}px)` 
-              }}></div>
-              {/* TOP PLATE */}
-              <div className="absolute inset-0 border border-white/20 overflow-hidden" style={{ 
-                backgroundColor: config.secondaryColor, 
-                height: `${config.chassisWidth * 200}px`,
-                top: '50%',
-                transform: `translateY(-50%) rotateX(90deg) translateZ(${config.chassisHeight * 100}px)` 
-              }}>
-                <div className="w-full h-full bg-[repeating-linear-gradient(45deg,transparent,transparent_10px,rgba(255,255,255,0.05)_10px,rgba(255,255,255,0.05)_20px)]"></div>
-              </div>
+      <div id="sim-viewport" className="relative flex-1 overflow-hidden flex items-center justify-center">
+        {/* TELEMETRY HUD WITH GLITCH EFFECT */}
+        <div className={`absolute top-10 left-10 z-50 flex flex-col gap-4 pointer-events-none ${isColliding ? 'animate-glitch' : ''}`}>
+            <div className={`glass px-8 py-6 rounded-[2.5rem] border-l-8 transition-all duration-100 min-w-[280px] ${isColliding ? 'bg-rose-600 border-white ring-8 ring-rose-500/50' : 'border-amber-600'}`}>
+                <p className={`text-[11px] font-black uppercase tracking-[0.4em] mb-4 ${isColliding ? 'text-white' : 'text-amber-500'}`}>{isColliding ? 'CRITICAL IMPACT' : 'Telemetry Stream'}</p>
+                <div className="space-y-4">
+                    <div>
+                        <div className="flex justify-between items-center mb-1"><span className={`text-[10px] font-mono uppercase ${isColliding ? 'text-white/70' : 'text-stone-500'}`}>Energy</span><span className={`text-xs font-black ${isColliding ? 'text-white' : 'text-white'}`}>{battery.toFixed(1)}%</span></div>
+                        <div className="w-full h-1.5 bg-black/20 rounded-full overflow-hidden"><div className={`h-full rounded-full transition-all duration-300 ${isColliding ? 'bg-white' : 'bg-emerald-500'}`} style={{ width: `${battery}%` }}></div></div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4 pt-2">
+                        <div className="space-y-1"><span className={`text-[8px] font-black uppercase tracking-widest ${isColliding ? 'text-white/70' : 'text-stone-600'}`}>Velocity</span><p className={`text-xl font-black ${isColliding ? 'text-white' : 'text-white'}`}>{(config.activeTaskId ? 2.8 : 0).toFixed(1)}<span className="text-[10px] ml-1 text-stone-500 font-medium">m/s</span></p></div>
+                        <div className="space-y-1"><span className={`text-[8px] font-black uppercase tracking-widest ${isColliding ? 'text-white/70' : 'text-stone-600'}`}>Local Plan</span><p className={`text-xl font-black ${isColliding ? 'text-white' : isRerouting ? 'text-amber-500 animate-pulse' : 'text-emerald-500'}`}>{isColliding ? 'FAILURE' : isRerouting ? 'REPLAN' : 'NOMINAL'}</p></div>
+                    </div>
+                </div>
             </div>
+        </div>
 
-            {/* SENSOR MAST SYSTEM */}
-            <div className="absolute preserve-3d" style={{ left: '80%', bottom: '100%', transform: 'translateX(-50%)' }}>
-              <div className="relative preserve-3d bg-slate-700 border border-slate-600" style={{ width: `${config.mastWidth * 100}px`, height: `${config.mastHeight * 100}px` }}>
-                 <div className="absolute bottom-full left-1/2 -translate-x-1/2 preserve-3d bg-slate-800 border border-slate-500" style={{ width: `${config.mastWidth * 70}px`, height: `${config.mastHeight * 80}px`, transform: 'translateZ(2px)' }}>
-                   {/* Rotating Lidar */}
-                   <div className={`absolute bottom-full left-1/2 -translate-x-1/2 w-12 h-6 bg-slate-950 rounded-lg border border-indigo-500 flex items-center justify-center ${config.lidarRotation ? 'animate-[spin_1s_linear_infinite]' : ''}`}>
-                      {isLidarActive && (
-                        <div className="absolute inset-0 overflow-hidden rounded-lg">
-                          <div className="w-full h-1 bg-indigo-500 shadow-[0_0_15px_rgba(99,102,241,1)]"></div>
-                        </div>
-                      )}
-                      <div className="w-1 h-full bg-indigo-500/50"></div>
-                   </div>
-                 </div>
-              </div>
-            </div>
-
-            {/* WHEELS (Rotating) */}
-            {[
-              { x: '15%', z: config.chassisWidth * 100 + 15 },
-              { x: '15%', z: -(config.chassisWidth * 100 + 15) },
-              { x: '85%', z: config.chassisWidth * 100 + 15 },
-              { x: '85%', z: -(config.chassisWidth * 100 + 15) },
-            ].map((w, i) => (
-              <div key={i} className="absolute rounded-full border-[4px] border-slate-900 bg-slate-950 overflow-hidden" style={{ 
-                width: `${config.wheelRadius * 400}px`,
-                height: `${config.wheelRadius * 400}px`,
-                left: w.x,
-                top: '80%',
-                transform: `translateX(-50%) translateZ(${w.z}px) rotateY(90deg) rotateX(${keys.has('w') || keys.has('s') ? (keys.has('w') ? -pos.x : pos.x) : 0}deg)`
-              }}>
-                <div className="w-full h-1 bg-slate-800 absolute top-1/2 -translate-y-1/2"></div>
-                <div className="h-full w-1 bg-slate-800 absolute left-1/2 -translate-x-1/2"></div>
-              </div>
+        {/* VISUAL TELEMETRY: Path Overlay & Divergence Lines */}
+        <svg className="absolute inset-0 w-full h-full pointer-events-none" style={{ transform: 'rotateX(75deg) translateZ(-350px)' }}>
+            <defs>
+                <filter id="glow-p"><feGaussianBlur stdDeviation="8" result="blur"/><feComposite in="SourceGraphic" in2="blur" operator="over"/></filter>
+                <filter id="repulse-g"><feGaussianBlur stdDeviation="4" result="blur"/><feComposite in="SourceGraphic" in2="blur" operator="over"/></filter>
+            </defs>
+            {repulsionVectors.map((v, i) => (
+                <line 
+                    key={i} 
+                    x1={pos.x + 400} y1={-pos.y + 400} 
+                    x2={pos.x + 400 + v.x} y2={-pos.y + 400 - v.y} 
+                    stroke="rgba(244, 63, 94, 0.6)" 
+                    strokeWidth="2" 
+                    strokeDasharray="4,2"
+                    filter="url(#repulse-g)"
+                />
             ))}
-          </div>
-        </div>
-      </div>
+            {currentTarget && (
+                <path 
+                    d={`M ${pos.x + 400} ${-pos.y + 400} Q ${pos.x + 400 + (isRerouting ? 80 : 0)} ${-pos.y + 400} ${currentTarget.x + 400} ${-currentTarget.y + 400}`} 
+                    fill="none" 
+                    stroke={isColliding ? '#fff' : config.accentColor} 
+                    strokeWidth="8" 
+                    strokeDasharray="20,15"
+                    filter="url(#glow-p)"
+                    className="animate-[dash_2s_linear_infinite]"
+                />
+            )}
+        </svg>
 
-      {/* HUD OVERLAYS */}
-      <div className="absolute top-10 left-10 flex flex-col gap-4 pointer-events-none">
-        <div className="glass px-6 py-4 rounded-3xl border-l-4 border-indigo-500 shadow-2xl">
-          <p className="text-[10px] text-indigo-400 uppercase tracking-[0.2em] font-black mb-1">Telemetry Stream</p>
-          <div className="grid grid-cols-2 gap-x-6 gap-y-1 font-mono text-[11px]">
-            <span className="text-slate-500">POS_X:</span><span className="text-white text-right">{pos.x.toFixed(1)}</span>
-            <span className="text-slate-500">POS_Y:</span><span className="text-white text-right">{pos.y.toFixed(1)}</span>
-            <span className="text-slate-500">HDG:</span><span className="text-white text-right">{pos.heading.toFixed(0)}°</span>
-            <span className="text-slate-500">SPD:</span><span className="text-white text-right">{keys.size > 0 ? '1.2 m/s' : '0.0 m/s'}</span>
-          </div>
-        </div>
-      </div>
+        {previewTab === 'sim' && (
+          <div className="relative w-full h-full flex items-center justify-center perspective-[3000px]">
+            {/* World Grid & Obstacles */}
+            <div className="absolute inset-0 opacity-20 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 2px 2px, #444 1px, transparent 0)', backgroundSize: '80px 80px', transform: `rotateX(75deg) translateY(${500 + pos.y}px) translateX(${pos.x}px) translateZ(-400px)` }}>
+              {obstacles.map((obs) => (
+                <div 
+                    key={obs.id} 
+                    onMouseDown={(e) => { e.stopPropagation(); setDraggingId(obs.id); }}
+                    className={`absolute bg-stone-800 border-2 border-amber-900/20 flex flex-col items-center justify-center shadow-2xl transition-all pointer-events-auto cursor-grab active:cursor-grabbing ${draggingId === obs.id ? 'scale-110 ring-4 ring-amber-500 z-50' : ''}`} 
+                    style={{ width: `${obs.w}px`, height: `${obs.h}px`, left: `calc(50% + ${obs.x}px)`, top: `calc(50% - ${obs.y}px)`, transform: 'translate(-50%, -50%) translateZ(80px)', borderRadius: '24px' }}
+                >
+                  <span className="text-[10px] font-black text-amber-600/40 uppercase tracking-[0.4em] select-none">{obs.label}</span>
+                </div>
+              ))}
+            </div>
 
-      <div className="absolute bottom-10 left-10 flex gap-4">
-        <div className="glass px-6 py-4 rounded-3xl border border-slate-800 flex items-center gap-6">
-          <div className="flex flex-col gap-1">
-             <span className="text-[10px] text-slate-500 uppercase tracking-widest font-black">Controls</span>
-             <div className="flex gap-2">
-                {['W', 'A', 'S', 'D'].map(k => (
-                  <div key={k} className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs border ${keys.has(k.toLowerCase()) ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-900 border-slate-700 text-slate-500'}`}>
-                    {k}
+            {/* Robot 3D Entity with AGGRESSIVE SHAKE */}
+            <div className={`relative preserve-3d ${isColliding ? 'animate-violent-shake' : ''}`} style={{ transform: `rotateX(-10deg) rotateY(30deg)` }}>
+              <div className="preserve-3d" style={{ transform: `rotateY(${pos.heading}deg)` }}>
+                <div className="relative preserve-3d transition-all duration-100" style={{ 
+                  width: `${config.baseLength * 220}px`, 
+                  height: `${config.baseHeight * 220}px`, 
+                  backgroundColor: isColliding ? '#fff' : config.primaryColor, 
+                  borderRadius: '32px',
+                  boxShadow: isColliding ? `0 0 100px rgba(244, 63, 94, 1), 0 0 40px white` : 'none',
+                  outline: isColliding ? '10px solid #f43f5e' : 'none'
+                }}>
+                  <div className="absolute inset-0 preserve-3d">
+                    <div className={`absolute inset-0 bg-white border border-black/5 transition-colors duration-100 ${isColliding ? 'bg-rose-500' : ''}`} style={{ transform: `translateZ(${config.baseWidth * 110}px)`, borderRadius: '32px' }}></div>
+                    <div className={`absolute inset-0 bg-white border border-black/5 transition-colors duration-100 ${isColliding ? 'bg-rose-500' : ''}`} style={{ transform: `translateZ(${-config.baseWidth * 110}px) rotateY(180deg)`, borderRadius: '32px' }}></div>
                   </div>
-                ))}
-             </div>
-          </div>
-          <div className="h-10 w-px bg-slate-800"></div>
-          <button 
-            onClick={() => setIsDropped(!isDropped)}
-            className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${isDropped ? 'bg-red-500/10 text-red-500 border border-red-500/20' : 'bg-green-500/10 text-green-500 border border-green-500/20'}`}
-          >
-            {isDropped ? 'Reset Physics' : 'Drop Test'}
-          </button>
-        </div>
-      </div>
+                  <div className={`absolute left-1/2 bottom-full -translate-x-1/2 preserve-3d bg-white border-x-4 border-slate-100 transition-colors duration-100 ${isColliding ? 'bg-rose-600 border-white' : ''}`} style={{ width: '80px', height: `${config.torsoHeight * 320}px`, transformOrigin: 'bottom center', transform: `translateZ(0) rotateX(${activeTask ? -4 : 0}deg)` }}>
+                    {Array.from({ length: config.trayCount }).map((_, i) => (
+                      <div key={i} className={`absolute left-1/2 -translate-x-1/2 rounded-full border-[8px] transition-colors duration-100 shadow-3xl bg-[#f8f8f8] ${isColliding ? 'border-white bg-rose-400' : 'border-slate-200'}`} style={{ width: `${config.trayRadius * 600}px`, height: `${config.trayRadius * 600}px`, bottom: `${(i + 1) * (100 / (config.trayCount + 1))}%`, transform: 'rotateX(88deg) translateZ(15px)' }}></div>
+                    ))}
+                    <div className={`absolute bottom-full left-1/2 -translate-x-1/2 w-64 h-40 rounded-[3.5rem] border-[12px] border-stone-800 bg-stone-950 flex flex-col items-center justify-center shadow-3xl transition-all duration-100`} style={{ transform: 'translateY(24px) rotateX(-8deg)', borderColor: isColliding ? '#fff' : activeTask ? config.accentColor : '#1c1917' }}>
+                      <div className="flex gap-14 items-center justify-center w-full">
+                        {[0, 1].map(i => (
+                          <div key={i} className={`relative w-18 h-18 flex items-center justify-center transition-all duration-100 ${isBlinking ? 'scale-y-0' : 'scale-y-100'}`} style={{ transformOrigin: 'center' }}>
+                            {renderEye(config.mood)}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
 
-      <div className="absolute bottom-10 right-10">
-        <div className="glass p-2 rounded-2xl border border-slate-800 flex items-center gap-2">
-           <button 
-             onClick={() => setIsLidarActive(!isLidarActive)}
-             className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${isLidarActive ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-500'}`}
-           >
-             {isLidarActive ? 'Lidar: ON' : 'Lidar: OFF'}
-           </button>
-        </div>
+            <div className="absolute inset-0 pointer-events-none p-12 flex flex-col justify-between">
+              <div className="flex justify-between items-start">
+                <div />
+                <div className="glass w-80 p-8 rounded-[3rem] pointer-events-auto border-white/5 backdrop-blur-3xl shadow-3xl">
+                  <header className="flex justify-between items-center mb-6"><p className="text-[11px] text-slate-500 font-black uppercase tracking-widest">Order Pipeline</p></header>
+                  <div className="space-y-3 max-h-40 overflow-y-auto pr-2 custom-scroll">
+                    {config.tasks.map(t => (
+                      <div key={t.id} className={`group flex items-center justify-between p-4 rounded-2xl transition-all border ${config.activeTaskId === t.id ? 'bg-emerald-600/10 border-emerald-500/30 text-emerald-500' : 'bg-white/5 border-transparent text-slate-400'}`}>
+                         <span className="text-[12px] font-bold truncate">{t.label}</span>
+                         {config.activeTaskId === t.id && <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-8 flex flex-col gap-4">
+                    <button disabled={config.tasks.length === 0 || !!config.activeTaskId} onClick={() => onActiveTaskUpdate(config.tasks[0].id)} className="w-full py-5 rounded-2xl bg-amber-600 text-white text-[12px] font-black uppercase tracking-[0.2em] shadow-xl disabled:opacity-10">Dispatch Robot</button>
+                    {config.activeTaskId && <button onClick={() => onActiveTaskUpdate(null)} className="text-[10px] text-rose-500 font-black uppercase tracking-widest hover:text-rose-400 transition-colors">Abort Navigation</button>}
+                  </div>
+                </div>
+              </div>
+              {!config.autoNavigate && (
+                <div className="flex justify-between items-end"><div className="flex gap-4">{['W', 'A', 'S', 'D'].map(k => (<div key={k} className={`w-14 h-14 rounded-2xl flex items-center justify-center font-black text-lg border-2 transition-all ${keys.has(k.toLowerCase()) ? 'bg-amber-600 border-amber-400 text-white scale-90' : 'bg-stone-900/80 border-stone-800 text-stone-600'}`}>{k}</div>))}</div></div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
+      <style>{`
+        @keyframes dash { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+        @keyframes violent-shake {
+          0% { transform: translate(4px, 4px) rotateX(-10deg) rotateY(30deg); }
+          25% { transform: translate(-4px, -4px) rotateX(-14deg) rotateY(26deg); }
+          50% { transform: translate(-8px, 4px) rotateX(-8deg) rotateY(34deg); }
+          75% { transform: translate(8px, -4px) rotateX(-12deg) rotateY(28deg); }
+          100% { transform: translate(4px, 4px) rotateX(-10deg) rotateY(30deg); }
+        }
+        @keyframes glitch {
+          0% { transform: translate(0); }
+          20% { transform: translate(-4px, 4px); }
+          40% { transform: translate(-4px, -4px); }
+          60% { transform: translate(4px, 4px); }
+          80% { transform: translate(4px, -4px); }
+          100% { transform: translate(0); }
+        }
+        .animate-violent-shake { animation: violent-shake 0.1s infinite linear; }
+        .animate-glitch { animation: glitch 0.05s infinite linear; }
+      `}</style>
     </div>
   );
 };
@@ -202,227 +448,65 @@ const App: React.FC = () => {
   const [activeStepId, setActiveStepId] = useState(TUTORIAL_STEPS[0].id);
   const [viewMode, setViewMode] = useState<'tutorial' | 'preview'>('tutorial');
   const [robotConfig, setRobotConfig] = useState<RobotConfig>({
-    chassisWidth: 0.5,
-    chassisLength: 0.8,
-    chassisHeight: 0.2,
-    wheelRadius: 0.12,
-    wheelWidth: 0.08,
-    mastHeight: 0.4,
-    mastWidth: 0.04,
-    lidarRotation: true,
-    payloadModules: 2,
-    primaryColor: '#1e293b',
-    secondaryColor: '#4f46e5',
-    accentColor: '#ec4899'
+    baseWidth: 0.45,
+    baseLength: 0.65,
+    baseHeight: 0.20,
+    torsoHeight: 0.90,
+    trayCount: 3,
+    trayRadius: 0.24,
+    headRotation: false,
+    musicPlaying: true,
+    autoNavigate: true,
+    primaryColor: '#ffffff',
+    accentColor: '#10b981',
+    wheelRadius: 0.08,
+    tasks: [],
+    activeTaskId: null,
+    voiceState: 'idle',
+    mood: 'neutral'
   });
 
-  const activeStep = useMemo(() => {
-    const step = TUTORIAL_STEPS.find(s => s.id === activeStepId) || TUTORIAL_STEPS[0];
-    if (step.id === 'urdf') {
-      return { ...step, code: generateXacro(robotConfig) };
-    }
-    return step;
-  }, [activeStepId, robotConfig]);
-
-  const updateConfig = (key: keyof RobotConfig, val: any) => {
-    setRobotConfig(prev => ({ ...prev, [key]: val }));
-  };
+  const virtualFS = useMemo(() => getVirtualFilesystem(robotConfig), [robotConfig]);
+  const updateConfig = (key: keyof RobotConfig, val: any) => setRobotConfig(prev => ({ ...prev, [key]: val }));
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[#020617] text-slate-200 antialiased selection:bg-indigo-500/30">
-      <style>{`
-        .preserve-3d { transform-style: preserve-3d; }
-        @keyframes spin {
-          0% { transform: rotateZ(0deg); }
-          100% { transform: rotateZ(360deg); }
-        }
-        input[type="range"]::-webkit-slider-thumb {
-          -webkit-appearance: none;
-          appearance: none;
-          width: 20px;
-          height: 20px;
-          border-radius: 50%;
-          background: #6366f1;
-          cursor: pointer;
-          border: 4px solid #1e1b4b;
-        }
-      `}</style>
-
-      {/* Sidebar */}
-      <aside className="w-full md:w-80 border-r border-slate-800/50 flex flex-col h-screen sticky top-0 bg-[#020617]/80 backdrop-blur-2xl z-40">
-        <div className="p-8 border-b border-slate-800/50">
-          <div className="flex items-center gap-4 text-indigo-500 mb-2">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-indigo-600 to-indigo-800 flex items-center justify-center shadow-xl shadow-indigo-500/20">
-              <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#080706] text-stone-200">
+      <aside className="w-full md:w-96 border-r border-stone-900 flex flex-col h-screen sticky top-0 bg-[#0c0a09]/95 backdrop-blur-3xl z-40">
+        <div className="p-12 border-b border-stone-900">
+          <div className="flex items-center gap-6 text-amber-600 mb-2">
+            <div className="w-16 h-16 rounded-[2rem] bg-gradient-to-br from-amber-600 to-amber-400 flex items-center justify-center shadow-2xl">
+              <svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6Z"></path></svg>
             </div>
-            <div>
-              <h1 className="text-xl font-black tracking-tighter text-white leading-none">ROBOT LAB</h1>
-              <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-widest">ROS2 Sim Hub</span>
-            </div>
+            <h1 className="text-3xl font-black tracking-tighter text-white uppercase leading-none">MAÎTRE D'</h1>
           </div>
         </div>
-
-        <nav className="flex-1 overflow-y-auto py-8 px-5">
-          <div className="space-y-3">
-            {TUTORIAL_STEPS.map((step, idx) => (
-              <button
-                key={step.id}
-                onClick={() => { setActiveStepId(step.id); setViewMode('tutorial'); }}
-                className={`w-full group flex items-center gap-4 px-5 py-4 rounded-[1.25rem] transition-all duration-500 border-2 ${
-                  activeStepId === step.id 
-                  ? 'bg-indigo-600/10 border-indigo-500/50 text-white shadow-2xl shadow-indigo-500/10' 
-                  : 'bg-transparent border-transparent text-slate-500 hover:text-slate-300 hover:bg-slate-900/50'
-                }`}
-              >
-                <div className={`flex-shrink-0 w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs transition-all duration-500 ${
-                  activeStepId === step.id ? 'bg-indigo-500 text-white scale-110 shadow-lg' : 'bg-slate-800 text-slate-500'
-                }`}>
-                  {idx + 1}
-                </div>
-                <span className="text-sm font-bold tracking-tight">{step.title.split('. ')[1]}</span>
-              </button>
-            ))}
-          </div>
+        <nav className="flex-1 overflow-y-auto py-12 px-8 space-y-5">
+          {TUTORIAL_STEPS.map((step) => (
+            <button key={step.id} onClick={() => { setActiveStepId(step.id); setViewMode('tutorial'); }} className={`w-full group flex items-center gap-6 px-7 py-6 rounded-[2rem] transition-all border-2 ${activeStepId === step.id ? 'bg-amber-600/5 border-amber-600/30 text-white shadow-xl' : 'text-stone-600 border-transparent hover:text-stone-300'}`}>
+              <span className="text-[13px] font-black uppercase tracking-widest">{step.title}</span>
+            </button>
+          ))}
         </nav>
-
-        <div className="p-8 border-t border-slate-800/50">
-          <button 
-            onClick={() => setViewMode(v => v === 'tutorial' ? 'preview' : 'tutorial')}
-            className={`w-full py-5 rounded-2xl flex items-center justify-center gap-4 text-xs font-black uppercase tracking-[0.2em] transition-all duration-500 ${
-              viewMode === 'preview' 
-              ? 'bg-slate-800 text-red-500 border-2 border-red-500/20 shadow-xl' 
-              : 'bg-indigo-600 text-white shadow-2xl shadow-indigo-600/30 hover:scale-[1.05] active:scale-95'
-            }`}
-          >
-            {viewMode === 'preview' ? 'Exit Simulator' : 'Enter 3D Sandbox'}
-          </button>
+        <div className="p-12 border-t border-stone-900">
+          <button onClick={() => setViewMode(v => v === 'tutorial' ? 'preview' : 'tutorial')} className="w-full py-7 rounded-[2rem] bg-amber-600 text-white text-[13px] font-black uppercase tracking-widest shadow-3xl hover:bg-amber-500">{viewMode === 'preview' ? 'Exit Sim' : 'Launch Sim'}</button>
         </div>
       </aside>
 
-      {/* Main Area */}
-      <main className="flex-1 overflow-y-auto bg-slate-950 relative">
-        <div className="max-w-6xl mx-auto px-10 py-20">
+      <main className="flex-1 overflow-y-auto bg-[#080706]">
+        <div className="max-w-7xl mx-auto px-16 py-32">
           {viewMode === 'preview' ? (
-            <div className="space-y-12 animate-in fade-in zoom-in-95 duration-700">
-               <div className="flex flex-col gap-2">
-                  <h2 className="text-6xl font-black text-white tracking-tighter">SIMULATION SANDBOX</h2>
-                  <p className="text-slate-500 text-lg max-w-2xl font-medium">
-                    Test your robot's kinematic configuration. Use <span className="text-indigo-400 font-bold">WASD</span> to drive and verify clearances.
-                  </p>
-               </div>
-               
-               <SimulationPreview config={robotConfig} />
-               
-               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <div className="glass p-8 rounded-[2rem] border border-slate-800/50">
-                    <h4 className="text-white font-black text-sm uppercase tracking-widest mb-4">Physics Properties</h4>
-                    <div className="space-y-3 font-mono text-xs text-slate-400">
-                      <div className="flex justify-between"><span>Gravity Vector:</span><span className="text-indigo-400">[0, 0, -9.81]</span></div>
-                      <div className="flex justify-between"><span>Friction (Mu):</span><span className="text-indigo-400">0.8</span></div>
-                      <div className="flex justify-between"><span>Integration:</span><span className="text-indigo-400">Step (16ms)</span></div>
-                    </div>
-                  </div>
-                  <div className="glass p-8 rounded-[2rem] border border-slate-800/50">
-                    <h4 className="text-white font-black text-sm uppercase tracking-widest mb-4">Live Sensors</h4>
-                    <div className="space-y-3 font-mono text-xs text-slate-400">
-                      <div className="flex justify-between"><span>Laser Scanner:</span><span className="text-green-400">STREAMING</span></div>
-                      <div className="flex justify-between"><span>Wheel Odom:</span><span className="text-green-400">ACTIVE</span></div>
-                      <div className="flex justify-between"><span>IMU (Est):</span><span className="text-green-400">NOMINAL</span></div>
-                    </div>
-                  </div>
-               </div>
-            </div>
+            <SimulationPreview config={robotConfig} files={virtualFS} onTasksUpdate={(t) => updateConfig('tasks', t)} onActiveTaskUpdate={(id) => updateConfig('activeTaskId', id)} onConfigUpdate={updateConfig} onVoiceStateChange={(s) => updateConfig('voiceState', s)} />
           ) : (
-            <div className="space-y-16">
+            <div className="space-y-24">
               <header className="space-y-6">
-                <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 text-[10px] font-black uppercase tracking-widest">
-                  {activeStep.title.split('. ')[0]}
-                </div>
-                <h2 className="text-7xl font-black text-white tracking-tighter leading-[0.9]">{activeStep.title.split('. ')[1]}</h2>
-                <p className="text-2xl text-slate-400 leading-relaxed max-w-4xl font-medium">{activeStep.description}</p>
+                <h2 className="text-9xl font-black text-white tracking-tighter uppercase">ROS 2 Deployment</h2>
+                <p className="text-4xl text-stone-500 leading-relaxed font-medium">Build your own autonomous waiter from the ground up.</p>
               </header>
-
-              {activeStepId === 'urdf' && (
-                <div className="bg-slate-900/40 rounded-[3.5rem] p-12 border border-slate-800/50 backdrop-blur-3xl">
-                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-16">
-                    <div className="space-y-10">
-                       <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Robot Dimensions</h4>
-                       <div className="space-y-8">
-                         {[
-                           {id: 'chassisWidth', label: 'Width (Y)', min: 0.3, max: 1.0, step: 0.05},
-                           {id: 'chassisLength', label: 'Length (X)', min: 0.4, max: 1.2, step: 0.05},
-                           {id: 'chassisHeight', label: 'Height (Z)', min: 0.05, max: 0.3, step: 0.01}
-                         ].map(ctrl => (
-                           <div key={ctrl.id}>
-                              <div className="flex justify-between text-[11px] font-bold mb-4">
-                                <span className="text-slate-500 uppercase">{ctrl.label}</span>
-                                <span className="text-indigo-400">{(robotConfig as any)[ctrl.id]}m</span>
-                              </div>
-                              <input type="range" min={ctrl.min} max={ctrl.max} step={ctrl.step} value={(robotConfig as any)[ctrl.id]} onChange={e => updateConfig(ctrl.id as any, parseFloat(e.target.value))} className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500" />
-                           </div>
-                         ))}
-                       </div>
-                    </div>
-                    <div className="space-y-10">
-                       <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-[0.3em]">Visual Branding</h4>
-                       <div className="grid grid-cols-3 gap-4">
-                          {['#1e293b', '#ef4444', '#10b981', '#f59e0b', '#ec4899', '#6366f1'].map(c => (
-                            <button 
-                              key={c} 
-                              onClick={() => updateConfig('primaryColor', c)} 
-                              className={`h-14 rounded-2xl border-2 transition-all ${robotConfig.primaryColor === c ? 'border-white scale-110 shadow-lg' : 'border-transparent'}`} 
-                              style={{ backgroundColor: c }} 
-                            />
-                          ))}
-                       </div>
-                       <button onClick={() => setViewMode('preview')} className="w-full py-5 rounded-2xl bg-indigo-600/10 border border-indigo-500/30 text-indigo-400 font-black uppercase tracking-widest hover:bg-indigo-600 hover:text-white transition-all">
-                         Test Configuration in Sandbox
-                       </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-12 animate-in fade-in slide-in-from-bottom-8 duration-1000">
-                {activeStep.command && (
-                  <div className="space-y-6">
-                    <h3 className="text-xs font-black text-slate-600 uppercase tracking-[0.4em]">Execution Sequence</h3>
-                    <CodeBlock code={activeStep.command} language="bash" />
-                  </div>
-                )}
-                {activeStep.code && (
-                  <div className="space-y-6">
-                    <h3 className="text-xs font-black text-slate-600 uppercase tracking-[0.4em]">Resource Definition</h3>
-                    <CodeBlock 
-                      code={activeStep.code} 
-                      language={activeStep.language} 
-                      fileName={activeStep.fileName} 
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between pt-20 border-t border-slate-900">
-                <button
-                  disabled={activeStepId === TUTORIAL_STEPS[0].id}
-                  onClick={() => setActiveStepId(TUTORIAL_STEPS[TUTORIAL_STEPS.findIndex(s => s.id === activeStepId) - 1].id)}
-                  className="px-10 py-5 rounded-[2rem] border-2 border-slate-800 text-slate-500 font-black uppercase tracking-widest hover:text-white hover:bg-slate-900 disabled:opacity-20 transition-all flex items-center gap-4"
-                >
-                  Back
-                </button>
-                <button
-                  disabled={activeStepId === TUTORIAL_STEPS[TUTORIAL_STEPS.length - 1].id}
-                  onClick={() => setActiveStepId(TUTORIAL_STEPS[TUTORIAL_STEPS.findIndex(s => s.id === activeStepId) + 1].id)}
-                  className="px-12 py-5 rounded-[2rem] bg-indigo-600 text-white font-black uppercase tracking-[0.2em] hover:bg-indigo-500 active:scale-95 transition-all shadow-2xl disabled:opacity-20 flex items-center gap-4"
-                >
-                  Proceed
-                </button>
-              </div>
+              <CodeBlock code={virtualFS.find(f => f.name === (TUTORIAL_STEPS.find(s => s.id === activeStepId)?.fileName || ''))?.content || ''} language="python" />
             </div>
           )}
         </div>
       </main>
-
       <AIAssistant />
     </div>
   );

@@ -1,9 +1,11 @@
 
 import { GoogleGenAI } from "@google/genai";
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-
-export const getROS2Assistance = async (prompt: string, history: { role: 'user' | 'model', parts: [{ text: string }] }[]) => {
+// Fix: Update history parameter type to use Part array { text: string }[] instead of fixed tuple [{ text: string }]
+export const getROS2Assistance = async (prompt: string, history: { role: 'user' | 'model', parts: { text: string }[] }[]) => {
+  // Fix: Create a new GoogleGenAI instance right before making an API call to ensure it uses the most up-to-date API key
+  const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+  
   try {
     const response = await ai.models.generateContent({
       model: 'gemini-3-pro-preview',
@@ -18,6 +20,7 @@ export const getROS2Assistance = async (prompt: string, history: { role: 'user' 
       }
     });
     
+    // Fix: Directly access the .text property of the GenerateContentResponse object
     return response.text;
   } catch (error) {
     console.error("Error fetching Gemini response:", error);
