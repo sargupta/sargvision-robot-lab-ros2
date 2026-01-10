@@ -7,6 +7,7 @@
  * Core emotion states for the robot
  * Each emotion has distinct visual and behavioral characteristics
  */
+// Core emotion states for the robot
 export type RobotMood =
     | 'happy'       // Task completed, user praise, positive feedback
     | 'focused'     // Actively navigating, working on task, processing
@@ -14,11 +15,12 @@ export type RobotMood =
     | 'confused'    // Path blocked, unclear command, lost
     | 'frustrated'  // Repeated failures, timeout, stuck
     | 'bored'       // Idle state, no tasks, awaiting interaction
-    | 'neutral';    // Default calm state
+    | 'neutral'     // Default calm state
+    | 'dizzy'       // Sickness, disorientation, shaking
+    | 'sleeping'    // Low energy, charging, deep idle
+    | 'processing'; // Voice/AI active thought process
 
-/**
- * Events that trigger emotion transitions
- */
+// Events that trigger emotion transitions
 export interface EmotionTrigger {
     type:
     | 'task_complete'    // Successfully reached goal
@@ -27,6 +29,7 @@ export interface EmotionTrigger {
     | 'idle'             // No activity for extended period
     | 'voice_active'     // User is speaking
     | 'praise'           // Positive user feedback
+    | 'user_praise'      // Explicit user praise (mapped)
     | 'navigation_start' // Beginning autonomous navigation
     | 'failure'          // Task failed or aborted
     | 'help_request';    // Robot needs assistance
@@ -34,10 +37,6 @@ export interface EmotionTrigger {
     timestamp: number;     // When the trigger occurred
 }
 
-/**
- * Visual parameters for face rendering
- * Returned by EmotionEngine to drive FaceEngine display
- */
 export interface FaceParams {
     eyeSymbol: string;           // Unicode character or SVG path ID
     eyeColor: string;            // Tailwind color class (e.g., 'emerald-400')
@@ -45,14 +44,16 @@ export interface FaceParams {
     glowIntensity: number;       // 0-1: Strength of box-shadow glow
 }
 
-/**
- * Available animation types for face expressions
- */
+// Available animation types for face expressions
 export type AnimationType =
     | 'bounce'    // Happy, celebratory motion
     | 'shake'     // Frustrated, annoyed motion
     | 'pulse'     // Alert, attention-grabbing
     | 'sway'      // Confused, uncertain motion
+    | 'spin'      // Dizzy, processing
+    | 'shiver'    // Sick, cold, scared
+    | 'heartbeat' // Love, affection
+    | 'tantrum'   // Extreme frustration
     | 'none';     // Static display
 
 /**
