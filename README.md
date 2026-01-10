@@ -40,8 +40,48 @@ Constants for the physics engine and UI can be adjusted in `App.tsx` and `consta
 - `speed` / `turnSpeed`: Fine-tunes the differential drive behavior.
 - `baseWidth` / `torsoHeight`: Directly updates the 3D model and the corresponding URDF/Xacro output.
 
+## 🐧 Linux / ROS 2 Deployment (Digital Twin)
+
+To run Maître D' as a **Digital Twin** (React Brain driving Gazebo Body), follow these steps on a Linux machine with ROS 2 (Humble/Iron/Jazzy) installed.
+
+### 1. Prerequisites
+- **ROS 2**: Humble, Iron, or Jazzy
+- **Gazebo**: Gazebo Classic or Gazebo Sim
+- **Node.js**: v18+
+- **rosbridge_suite**: `sudo apt install ros-<distro>-rosbridge-suite`
+
+### 2. Workspace Setup
+Run the included setup script to generate the ROS 2 package structure:
+```bash
+chmod +x setup_workspace.sh
+./setup_workspace.sh
+```
+This will create a `ros2_ws`, build the `waiter_robot` package, and source the environment.
+
+### 3. Launch Simulation
+Open a terminal and run:
+```bash
+# Source the workspace
+source ros2_ws/install/setup.bash
+
+# Launch Robot + Gazebo + ROS Bridge
+ros2 launch waiter_robot spawn_robot.launch.py
+```
+*You should see Gazebo open with the Maître D' robot spawned.*
+
+### 4. Connect the Brain
+In a separate terminal, start the web application:
+```bash
+npm install
+npm run dev
+```
+Open `http://localhost:5173`. The HUD should show **"ROS CONNECTED"** (or similar status), and the virtual robot position will sync with Gazebo. Voice commands will now drive the physics simulation!
+
+---
+
 ## 🏗 System Architecture
 1. **React State**: Centralized `RobotConfig` manages physical and logical state.
-2. **CSS3D Engine**: Uses `transform-style: preserve-3d` for high-performance 3D rendering in the DOM.
-3. **Gemini Live Bridge**: WebSocket-based full-duplex audio stream via `@google/genai`.
-4. **SVG Telemetry Overlay**: Synchronized 2D projection layer for navigation vectors.
+2. **ROS Bridge Service**: WebSocket connection (`ws://localhost:9090`) bridging React to ROS 2.
+3. **CSS3D Engine**: Uses `transform-style: preserve-3d` for high-performance 3D rendering in the DOM.
+4. **Gemini Live Bridge**: WebSocket-based full-duplex audio stream via `@google/genai`.
+5. **SVG Telemetry Overlay**: Synchronized 2D projection layer for navigation vectors.
