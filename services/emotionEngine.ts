@@ -115,8 +115,9 @@ export class EmotionEngine {
             collision: { mood: 'alert', intensity: 100 },
             stuck: { mood: 'confused', intensity: 60 },
             idle: { mood: 'bored', intensity: 40 },
-            voice_active: { mood: 'focused', intensity: 50 },
+            voice_active: { mood: 'processing', intensity: 50 },
             praise: { mood: 'happy', intensity: 70 },
+            user_praise: { mood: 'happy', intensity: 90 }, // Higher intensity for touch praise
             navigation_start: { mood: 'focused', intensity: 60 },
             failure: { mood: 'frustrated', intensity: 70 },
             help_request: { mood: 'confused', intensity: 80 }
@@ -177,6 +178,24 @@ export class EmotionEngine {
                 eyeColor: 'slate-300',
                 animation: 'none',
                 glowIntensity: 0.3
+            },
+            dizzy: {
+                eyeSymbol: '@_@',
+                eyeColor: 'pink-400',
+                animation: 'spin',
+                glowIntensity: 0.7
+            },
+            sleeping: {
+                eyeSymbol: '—',
+                eyeColor: 'indigo-400',
+                animation: 'none',
+                glowIntensity: 0.1
+            },
+            processing: {
+                eyeSymbol: '○',
+                eyeColor: 'cyan-400',
+                animation: 'pulse',
+                glowIntensity: 0.6
             }
         };
 

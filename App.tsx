@@ -8,6 +8,9 @@ import { RobotConfig, ServiceTask, VirtualFile, VoiceState, RobotMood } from './
 import { EmotionEngine } from './services/emotionEngine';
 import { RobotMood as ModernRobotMood } from './types/emotion';
 import { ROSService } from './services/rosService';
+import { BiologicalEngine } from './services/biologicalEngine';
+import { AutonomousBehavior } from './services/autonomousBehavior';
+import './emotion-styles.css';
 
 const LOCATIONS: Record<string, { x: number, y: number }> = {
   'Table 10': { x: 350, y: 350 },
@@ -67,6 +70,11 @@ const SimulationPreview: React.FC<{
   // NEW: ROS Service Integration
   const [rosService] = useState(() => new ROSService());
   const [isRosConnected, setIsRosConnected] = useState(false);
+
+  // NEW: Sentient Services (Phase 5)
+  const [bioEngine] = useState(() => new BiologicalEngine());
+  const [autoBehavior] = useState(() => new AutonomousBehavior());
+  const [isSick, setIsSick] = useState(false);
 
   // Helper: Quaternion to Yaw
   const getYawFromQuaternion = (q: { x: number, y: number, z: number, w: number }) => {
@@ -137,7 +145,10 @@ const SimulationPreview: React.FC<{
   }, [isColliding]);
 
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => setKeys(prev => new Set(prev).add(e.key.toLowerCase()));
+    const handleKeyDown = (e: KeyboardEvent) => {
+      setKeys(prev => new Set(prev).add(e.key.toLowerCase()));
+      autoBehavior.notifyInteraction(); // Reset idle timer on input
+    };
     const handleKeyUp = (e: KeyboardEvent) => setKeys(prev => {
       const next = new Set(prev);
       next.delete(e.key.toLowerCase());
@@ -172,17 +183,32 @@ const SimulationPreview: React.FC<{
 
   useEffect(() => {
     const timer = setInterval(() => {
-      // Check ROS connection sporadically
       if (Math.random() < 0.05) {
         const status = rosService.getConnectionStatus();
         if (status !== isRosConnected) setIsRosConnected(status);
       }
 
-      // NEW: Update emotion engine (decay and cooldown)
-      emotionEngine.update(0.016); // 16ms = ~60fps
-      const newMood = emotionEngine.currentMood;
-      if (newMood !== modernMood) {
-        setModernMood(newMood);
+      // NEW: Update Sentient Engines
+      const isCharging = false; // Placeholder
+      bioEngine.update(0.016, isCharging, isColliding ? 100 : 0);
+      const moodOverride = bioEngine.getMoodOverride();
+      setIsSick(bioEngine.snapshot.isSick);
+
+      const idleAction = autoBehavior.update(0.016);
+      if (idleAction === 'whistle') {
+        // Could play sound here
+        emotionEngine.onTrigger({ type: 'task_complete', intensity: 30, timestamp: Date.now() }); // Use happy anim for whistle
+      }
+
+      // NEW: Update emotion engine
+      emotionEngine.update(0.016);
+      let activeMood = emotionEngine.currentMood;
+
+      // Bio override takes precedence
+      if (moodOverride) activeMood = moodOverride;
+
+      if (activeMood !== modernMood) {
+        setModernMood(activeMood);
         setMoodIntensity(emotionEngine.moodIntensity);
       }
 
@@ -321,22 +347,51 @@ const SimulationPreview: React.FC<{
   }, [keys, config.autoNavigate, config.activeTaskId, config.tasks, dynamicObstacles, obstacles, isRerouting, isRosConnected, pos]);
 
   const renderEye = (mood: RobotMood = 'neutral') => {
-    switch (mood) {
-      case 'happy':
-        return <svg viewBox="0 0 100 100" className="w-full h-full fill-none stroke-[12] stroke-linecap-round" style={{ stroke: config.accentColor }}><path d="M20,60 Q50,20 80,60" /><path d="M20,60 Q50,100 80,60" className="opacity-30" /></svg>;
-      case 'alert':
-        return <div className="text-rose-500 font-black text-6xl animate-pulse">!</div>;
-      case 'processing':
-        return <div className="w-12 h-12 rounded-full border-[6px] border-t-transparent animate-spin" style={{ borderColor: config.accentColor }}></div>;
-      case 'focused':
-        return <div className="w-16 h-3 bg-stone-900 rounded-full border-2 border-white/20 relative overflow-hidden"><div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-full" style={{ backgroundColor: config.accentColor }}></div></div>;
-      default:
-        return (
-          <div className="w-10 h-10 rounded-full bg-stone-900 border-2 border-white/5 overflow-hidden">
-            <div className="w-6 h-6 rounded-full shadow-[0_0_20px_white] transition-transform duration-200" style={{ backgroundColor: config.accentColor, transform: `translate(${eyeFocus.x}px, ${eyeFocus.y}px)` }}></div>
-          </div>
-        );
+    // Legacy override for backwards compatibility with config.mood
+    const activeMood = modernMood !== 'neutral' ? modernMood : mood;
+    const faceParams = emotionEngine.getMoodVisualization();
+
+    // Use parameters from Emotion Engine if available, or fallback to legacy defaults
+    const eyeColor = activeMood === modernMood ? faceParams.eyeColor : config.accentColor;
+    const animationClass = activeMood === modernMood ? `animate-${faceParams.animation}` : '';
+
+    if (activeMood === 'happy') {
+      return (
+        <div className={animationClass}>
+          <svg viewBox="0 0 100 100" className="w-full h-full fill-none stroke-[12] stroke-linecap-round" style={{ stroke: 'rgb(52, 211, 153)' }}>
+            <path d="M20,60 Q50,20 80,60" />
+            <path d="M20,60 Q50,100 80,60" className="opacity-30" />
+          </svg>
+        </div>
+      );
     }
+
+    if (activeMood === 'frustrated' || activeMood === 'dizzy') {
+      return (
+        <div className={`text-6xl font-black ${animationClass}`} style={{ color: activeMood === 'dizzy' ? '#f472b6' : '#ea580c' }}>
+          {activeMood === 'dizzy' ? '@_@' : '╬'}
+        </div>
+      );
+    }
+
+    if (activeMood === 'alert') {
+      return <div className="text-rose-500 font-black text-6xl animate-pulse">!</div>;
+    }
+
+    if (activeMood === 'confused') {
+      return <div className={`text-purple-400 font-black text-6xl ${animationClass}`}>?</div>;
+    }
+
+    if (activeMood === 'bored') {
+      return <div className="text-stone-500 font-black text-4xl animate-pulse">...</div>;
+    }
+
+    // Default / Focused / Processing
+    return (
+      <div className={`w-10 h-10 rounded-full bg-stone-900 border-2 border-white/5 overflow-hidden ${animationClass}`}>
+        <div className="w-6 h-6 rounded-full shadow-[0_0_20px_white] transition-transform duration-200" style={{ backgroundColor: eyeColor, transform: `translate(${eyeFocus.x}px, ${eyeFocus.y}px)` }}></div>
+      </div>
+    );
   };
 
   return (
@@ -373,6 +428,21 @@ const SimulationPreview: React.FC<{
                 <div className="flex justify-between items-center mb-1"><span className={`text-[10px] font-mono uppercase ${isColliding ? 'text-white/70' : 'text-stone-500'}`}>Energy</span><span className={`text-xs font-black ${isColliding ? 'text-white' : 'text-white'}`}>{battery.toFixed(1)}%</span></div>
                 <div className="w-full h-1.5 bg-black/20 rounded-full overflow-hidden"><div className={`h-full rounded-full transition-all duration-300 ${isColliding ? 'bg-white' : 'bg-emerald-500'}`} style={{ width: `${battery}%` }}></div></div>
               </div>
+
+              {/* NEW: Emotion Status */}
+              <div>
+                <div className="flex justify-between items-center mb-1">
+                  <span className="text-[10px] font-mono uppercase text-stone-500">Emotion Core</span>
+                  <span className={`mood-badge mood-${modernMood} text-[10px] uppercase`}>{modernMood}</span>
+                </div>
+                <div className="intensity-bar">
+                  <div
+                    className={`intensity-fill`}
+                    style={{ width: `${moodIntensity}%`, backgroundColor: emotionEngine.getMoodVisualization().eyeColor }}
+                  />
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-4 pt-2">
                 <div className="space-y-1"><span className={`text-[8px] font-black uppercase tracking-widest ${isColliding ? 'text-white/70' : 'text-stone-600'}`}>Velocity</span><p className={`text-xl font-black ${isColliding ? 'text-white' : 'text-white'}`}>{(config.activeTaskId ? 2.8 : 0).toFixed(1)}<span className="text-[10px] ml-1 text-stone-500 font-medium">m/s</span></p></div>
                 <div className="space-y-1"><span className={`text-[8px] font-black uppercase tracking-widest ${isColliding ? 'text-white/70' : 'text-stone-600'}`}>Local Plan</span><p className={`text-xl font-black ${isColliding ? 'text-white' : isRerouting ? 'text-amber-500 animate-pulse' : 'text-emerald-500'}`}>{isColliding ? 'FAILURE' : isRerouting ? 'REPLAN' : 'NOMINAL'}</p></div>
@@ -446,10 +516,18 @@ const SimulationPreview: React.FC<{
                     {Array.from({ length: config.trayCount }).map((_, i) => (
                       <div key={i} className={`absolute left-1/2 -translate-x-1/2 rounded-full border-[8px] transition-colors duration-100 shadow-3xl bg-[#f8f8f8] ${isColliding ? 'border-white bg-rose-400' : 'border-slate-200'}`} style={{ width: `${config.trayRadius * 600}px`, height: `${config.trayRadius * 600}px`, bottom: `${(i + 1) * (100 / (config.trayCount + 1))}%`, transform: 'rotateX(88deg) translateZ(15px)' }}></div>
                     ))}
-                    <div className={`absolute bottom-full left-1/2 -translate-x-1/2 w-64 h-40 rounded-[3.5rem] border-[12px] border-stone-800 bg-stone-950 flex flex-col items-center justify-center shadow-3xl transition-all duration-100`} style={{ transform: 'translateY(24px) rotateX(-8deg)', borderColor: isColliding ? '#fff' : activeTask ? config.accentColor : '#1c1917' }}>
+                    <div className={`absolute bottom-full left-1/2 -translate-x-1/2 w-64 h-40 rounded-[3.5rem] border-[12px] border-stone-800 bg-stone-950 flex flex-col items-center justify-center shadow-3xl transition-all duration-100 cursor-pointer hover:scale-105 active:scale-95`}
+                      style={{ transform: 'translateY(24px) rotateX(-8deg)', borderColor: isColliding ? '#fff' : activeTask ? config.accentColor : '#1c1917' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        emotionEngine.onTrigger({ type: 'user_praise', intensity: 60, timestamp: Date.now() });
+                        bioEngine.feed(); // Petting heals
+                        autoBehavior.notifyInteraction();
+                      }}
+                    >
                       <div className="flex gap-14 items-center justify-center w-full">
                         {[0, 1].map(i => (
-                          <div key={i} className={`relative w-18 h-18 flex items-center justify-center transition-all duration-100 ${isBlinking ? 'scale-y-0' : 'scale-y-100'}`} style={{ transformOrigin: 'center' }}>
+                          <div key={i} className={`relative w-18 h-18 flex items-center justify-center transition-all duration-100 ${isBlinking || isSick ? 'scale-y-0' : 'scale-y-100'}`} style={{ transformOrigin: 'center' }}>
                             {renderEye(config.mood)}
                           </div>
                         ))}
