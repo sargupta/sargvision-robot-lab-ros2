@@ -10,6 +10,8 @@ import { RobotMood as ModernRobotMood } from './types/emotion';
 import { ROSService } from './services/rosService';
 import { BiologicalEngine } from './services/biologicalEngine';
 import { AutonomousBehavior } from './services/autonomousBehavior';
+import { AudioAnalyzerService } from './services/audioAnalyzer';
+import { VisionService } from './services/visionService';
 import './emotion-styles.css';
 
 const LOCATIONS: Record<string, { x: number, y: number }> = {
@@ -71,10 +73,14 @@ const SimulationPreview: React.FC<{
   const [rosService] = useState(() => new ROSService());
   const [isRosConnected, setIsRosConnected] = useState(false);
 
-  // NEW: Sentient Services (Phase 5)
+  // NEW: Sentient Services (Phase 5 & 6)
   const [bioEngine] = useState(() => new BiologicalEngine());
   const [autoBehavior] = useState(() => new AutonomousBehavior());
+  const [audioAnalyzer] = useState(() => new AudioAnalyzerService());
+  const [visionService] = useState(() => new VisionService());
+
   const [isSick, setIsSick] = useState(false);
+  const [micActive, setMicActive] = useState(false);
 
   // Helper: Quaternion to Yaw
   const getYawFromQuaternion = (q: { x: number, y: number, z: number, w: number }) => {
@@ -202,6 +208,30 @@ const SimulationPreview: React.FC<{
 
       // NEW: Update emotion engine
       emotionEngine.update(0.016);
+
+      // NEW: Phase 6 Sensor Update
+      if (micActive) {
+        const audioEvent = audioAnalyzer.detectEvent();
+        if (audioEvent === 'clap') {
+          emotionEngine.onTrigger({ type: 'collision', intensity: 100, timestamp: Date.now() }); // Flinch (Alert)
+          console.log("Audio Alert Triggered!");
+        }
+      }
+
+      // Vision Scan (Simulated)
+      // Check for obstacles that are essentially 'people' (dynamic obstacles)
+      const visibleObjects = visionService.scanForObjects(
+        { x: pos.x, y: pos.y, heading: pos.heading },
+        dynamicObstacles.map((o, i) => ({ id: `dyn-${i}`, x: o.x, y: o.y, label: 'Person' }))
+      );
+
+      if (visibleObjects.length > 0) {
+        // If we see a person and we aren't already interacting
+        if (Math.random() < 0.05) { // Occasional wave
+          emotionEngine.onTrigger({ type: 'user_praise', intensity: 40, timestamp: Date.now() }); // Friendly wave
+        }
+      }
+
       let activeMood = emotionEngine.currentMood;
 
       // Bio override takes precedence
@@ -441,6 +471,22 @@ const SimulationPreview: React.FC<{
                     style={{ width: `${moodIntensity}%`, backgroundColor: emotionEngine.getMoodVisualization().eyeColor }}
                   />
                 </div>
+
+                {/* Mic Toggle */}
+                <button
+                  onClick={async () => {
+                    if (!micActive) {
+                      const success = await audioAnalyzer.initialize();
+                      if (success) setMicActive(true);
+                    } else {
+                      audioAnalyzer.stop();
+                      setMicActive(false);
+                    }
+                  }}
+                  className={`mt-2 text-[10px] uppercase font-bold px-2 py-1 rounded w-full border transition-colors ${micActive ? 'bg-red-500/20 text-red-400 border-red-500/50' : 'bg-stone-800 text-stone-500 border-stone-700 hover:bg-stone-700'}`}
+                >
+                  {micActive ? '• Mic Active' : 'Enable Mic'}
+                </button>
               </div>
 
               <div className="grid grid-cols-2 gap-4 pt-2">
